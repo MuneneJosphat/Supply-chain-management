@@ -2,6 +2,7 @@
 pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/access/AccessControl.sol";
+import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
 contract CustomsClearance is AccessControl {
     bytes32 public constant IMPORTER_ROLE = keccak256("IMPORTER_ROLE");
@@ -30,6 +31,7 @@ contract CustomsClearance is AccessControl {
     uint256 public nextId = 1;
     mapping(uint256 => Shipment) private shipments;
     mapping(uint256 => bytes32[]) private documentHashes;
+    mapping(uint256 => bytes32) private documentRoots;
 
     event ShipmentRegistered(
         uint256 indexed id,
@@ -40,6 +42,11 @@ contract CustomsClearance is AccessControl {
         uint256 indexed id,
         bytes32 documentHash,
         address indexed addedBy
+    );
+    event DocumentRootSet(
+        uint256 indexed id,
+        bytes32 root,
+        address indexed setBy
     );
     event StatusChanged(
         uint256 indexed id,
@@ -93,12 +100,33 @@ contract CustomsClearance is AccessControl {
         emit DocumentAdded(id, documentHash, msg.sender);
     }
 
+    function setDocumentRoot(uint256 id, bytes32 root)
+        external
+        shipmentExists(id)
+    {
+        require(
+            msg.sender == shipments[id].importer ||
+                hasRole(CLEARING_AGENT_ROLE, msg.sender),
+            "Not allowed to add documents"
+        );
+        require(
+            shipments[id].status == Status.Declared,
+            "Documents are locked"
+        );
+        require(root != bytes32(0), "Empty root");
+        documentRoots[id] = root;
+        emit DocumentRootSet(id, root, msg.sender);
+    }
+
     function verifyDocuments(uint256 id)
         external
         onlyRole(CUSTOMS_ROLE)
         shipmentExists(id)
     {
-        require(documentHashes[id].length > 0, "No documents submitted");
+        require(
+            documentHashes[id].length > 0 || documentRoots[id] != bytes32(0),
+            "No documents submitted"
+        );
         _advance(id, Status.Declared, Status.DocumentsVerified);
     }
 
@@ -149,6 +177,25 @@ contract CustomsClearance is AccessControl {
         returns (bytes32[] memory)
     {
         return documentHashes[id];
+    }
+
+    function getDocumentRoot(uint256 id)
+        external
+        view
+        shipmentExists(id)
+        returns (bytes32)
+    {
+        return documentRoots[id];
+    }
+
+    function verifyDocument(
+        uint256 id,
+        bytes32 documentHash,
+        bytes32[] calldata proof
+    ) external view shipmentExists(id) returns (bool) {
+        bytes32 root = documentRoots[id];
+        require(root != bytes32(0), "No document root");
+        return MerkleProof.verifyCalldata(proof, root, documentHash);
     }
 
     function withdrawDuty(address payable to)
